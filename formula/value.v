@@ -8,6 +8,17 @@ import openvxl.numfmt
 // Blank is an empty cell / omitted argument.
 pub struct Blank {}
 
+// Omitted marks an optional LAMBDA parameter that was not supplied by the caller.
+pub struct Omitted {}
+
+// LambdaVal is a first-class LAMBDA(param1, ..., body) closure.
+pub struct LambdaVal {
+pub:
+	params   []string
+	body     Expr
+	captured map[string]Value
+}
+
 pub enum ErrKind {
 	null
 	div0
@@ -58,7 +69,7 @@ pub:
 	r     coord.Range
 }
 
-pub type Value = Blank | f64 | string | bool | FErr | Array | RangeRef
+pub type Value = Blank | Omitted | f64 | string | bool | FErr | Array | RangeRef | LambdaVal
 
 pub fn err(k ErrKind) Value {
 	return FErr{k}
@@ -98,11 +109,11 @@ fn new_array(rows int, cols int) Array {
 	}
 }
 
-fn (a &Array) get(r int, c int) Value {
+pub fn (a &Array) get(r int, c int) Value {
 	return a.data[r * a.cols + c]
 }
 
-fn (mut a Array) set(r int, c int, v Value) {
+pub fn (mut a Array) set(r int, c int, v Value) {
 	a.data[r * a.cols + c] = v
 }
 
@@ -254,7 +265,7 @@ pub fn first_of(v Value) Value {
 // to_num converts for arithmetic.  Booleans count as 1/0, text must parse.
 pub fn to_num(v Value) !f64 {
 	match v {
-		Blank {
+		Blank, Omitted {
 			return 0
 		}
 		f64 {
@@ -275,7 +286,7 @@ pub fn to_num(v Value) !f64 {
 		Array {
 			return to_num(first_of(v))
 		}
-		RangeRef {
+		RangeRef, LambdaVal {
 			return error('#VALUE!')
 		}
 	}
@@ -284,7 +295,7 @@ pub fn to_num(v Value) !f64 {
 // to_text converts for concatenation / text functions.
 pub fn to_text(v Value) string {
 	return match v {
-		Blank {
+		Blank, Omitted {
 			''
 		}
 		f64 {
@@ -313,12 +324,15 @@ pub fn to_text(v Value) string {
 		RangeRef {
 			''
 		}
+		LambdaVal {
+			'#CALC!'
+		}
 	}
 }
 
 pub fn to_bool(v Value) !bool {
 	match v {
-		Blank {
+		Blank, Omitted {
 			return false
 		}
 		bool {
@@ -343,7 +357,7 @@ pub fn to_bool(v Value) !bool {
 		Array {
 			return to_bool(first_of(v))
 		}
-		RangeRef {
+		RangeRef, LambdaVal {
 			return error('#VALUE!')
 		}
 	}

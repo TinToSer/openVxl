@@ -57,6 +57,18 @@ pub mut:
 	sparklines        []SparklineGroup
 	pictures          []Picture
 	charts            []Chart
+	shapes            []Shape
+	pivot_tables      []PivotTable
+	ignored_errors    []IgnoredError
+	protected_ranges  []ProtectedRange
+	background_data   []u8
+	background_ext    string
+	// Chart sheet model (when this sheet was created via create_chart_sheet)
+	is_chart_sheet    bool
+	chart_sheet_chart Chart
+	// Loaded drawings exposed for inspection (originals remain preserved verbatim)
+	loaded_pictures   []Picture
+	loaded_charts     []Chart
 	print_area        string
 	print_titles_rows string
 	print_titles_cols string

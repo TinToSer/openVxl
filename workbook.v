@@ -1,6 +1,6 @@
 module openvxl
 
-import openvxl.coord
+import openvxl.formula
 
 // RawRel is a relationship that openvxl does not interpret but preserves.
 pub struct RawRel {
@@ -32,8 +32,19 @@ pub mut:
 	parts      map[string][]u8   // untouched parts keyed by absolute name ("xl/media/image1.png")
 	part_types map[string]string // content types of preserved parts
 	wb_rels    []RawRel          // workbook relationships that are preserved
-	raw        map[string]string // unknown <workbook> children, by element name
-	next_id    int
+	raw          map[string]string // unknown <workbook> children, by element name
+	next_id      int
+	custom_funcs map[string]formula.FnSpec @[str: skip] // user-registered UDFs
+}
+
+// register_function registers a custom formula function (UDF) on the workbook
+// so wb.evaluate() / wb.calculate() can execute it just like a built-in function.
+pub fn (mut wb Workbook) register_function(name string, min_args int, max_args int, f formula.FnImpl) {
+	wb.custom_funcs[name.to_upper()] = formula.FnSpec{
+		f:   f
+		min: min_args
+		max: max_args
+	}
 }
 
 // new_workbook creates an empty workbook with one sheet named "Sheet1".
@@ -194,7 +205,21 @@ pub fn (mut wb Workbook) delete_sheet(name string) ! {
 	if wb.sheets.len == 1 {
 		return error('openvxl: a workbook must keep at least one sheet')
 	}
+	deleted_name := wb.sheets[i].name
 	wb.sheets.delete(i)
+	// invalidate references to the deleted sheet
+	for mut dn in wb.defined_names {
+		dn.value = formula.invalidate_sheet(dn.value, deleted_name)
+	}
+	for mut s in wb.sheets {
+		for _, mut r in s.rows {
+			for mut c in r.cells {
+				if c.formula != '' {
+					c.formula = formula.invalidate_sheet(c.formula, deleted_name)
+				}
+			}
+		}
+	}
 	// drop / shift sheet scoped defined names
 	mut kept := []DefinedName{}
 	for dn in wb.defined_names {
@@ -410,9 +435,9 @@ pub fn (wb &Workbook) get_cell_raw(sheet string, cell string) !CellValue {
 	return ws.get_value(cell)!
 }
 
-pub fn (mut wb Workbook) set_cell_formula(sheet string, cell string, formula string) ! {
+pub fn (mut wb Workbook) set_cell_formula(sheet string, cell string, formula_str string) ! {
 	mut ws := wb.sheet(sheet)!
-	ws.set_formula(cell, formula)!
+	ws.set_formula(cell, formula_str)!
 }
 
 pub fn (wb &Workbook) get_cell_formula(sheet string, cell string) !string {
@@ -468,59 +493,57 @@ pub fn (wb &Workbook) get_cols(sheet string) ![][]string {
 
 // ---------------------------------------------------------------- misc helpers
 
-// rewrite_sheet_refs updates formulas and defined names after a rename.
+// rewrite_sheet_refs updates formulas, defined names, charts, validations,
+// conditional formats, sparklines, hyperlinks and print areas after a rename.
 fn (mut wb Workbook) rewrite_sheet_refs(old string, new_name string) {
 	for mut dn in wb.defined_names {
-		dn.value = rename_sheet_in_formula(dn.value, old, new_name)
+		dn.value = formula.rename_sheet(dn.value, old, new_name)
 	}
 	for mut s in wb.sheets {
 		for _, mut r in s.rows {
 			for mut c in r.cells {
 				if c.formula != '' {
-					c.formula = rename_sheet_in_formula(c.formula, old, new_name)
+					c.formula = formula.rename_sheet(c.formula, old, new_name)
 				}
 			}
 		}
-		s.print_area = rename_sheet_in_formula(s.print_area, old, new_name)
-	}
-}
-
-// rename_sheet_in_formula replaces Sheet!ref prefixes (quoted or not) outside of string literals.
-fn rename_sheet_in_formula(formula string, old string, new_name string) string {
-	if formula == '' {
-		return formula
-	}
-	old_q := coord.quote_sheet_name(old)
-	new_q := coord.quote_sheet_name(new_name)
-	mut out := []u8{cap: formula.len + 8}
-	mut i := 0
-	mut in_str := false
-	for i < formula.len {
-		c := formula[i]
-		if c == `"` {
-			in_str = !in_str
-			out << c
-			i++
-			continue
-		}
-		if !in_str {
-			if formula[i..].starts_with(old_q + '!') {
-				// make sure we are at a token start
-				if i == 0 || !is_name_char(formula[i - 1]) {
-					out << new_q.bytes()
-					out << `!`
-					i += old_q.len + 1
-					continue
+		for mut c in s.charts {
+			for mut ser in c.series {
+				ser.name = formula.rename_sheet(ser.name, old, new_name)
+				ser.categories = formula.rename_sheet(ser.categories, old, new_name)
+				ser.values = formula.rename_sheet(ser.values, old, new_name)
+				ser.sizes = formula.rename_sheet(ser.sizes, old, new_name)
+			}
+			for mut cc in c.combo {
+				for mut ser in cc.series {
+					ser.name = formula.rename_sheet(ser.name, old, new_name)
+					ser.categories = formula.rename_sheet(ser.categories, old, new_name)
+					ser.values = formula.rename_sheet(ser.values, old, new_name)
+					ser.sizes = formula.rename_sheet(ser.sizes, old, new_name)
 				}
 			}
 		}
-		out << c
-		i++
+		for mut dv in s.validations {
+			dv.formula1 = formula.rename_sheet(dv.formula1, old, new_name)
+			dv.formula2 = formula.rename_sheet(dv.formula2, old, new_name)
+		}
+		for mut cf in s.cond_formats {
+			for mut rule in cf.rules {
+				for idx, f in rule.formulas {
+					rule.formulas[idx] = formula.rename_sheet(f, old, new_name)
+				}
+			}
+		}
+		for mut sg in s.sparklines {
+			for mut sp in sg.sparklines {
+				sp.range = formula.rename_sheet(sp.range, old, new_name)
+			}
+		}
+		for mut hl in s.hyperlinks {
+			if hl.location != '' {
+				hl.location = formula.rename_sheet(hl.location, old, new_name)
+			}
+		}
+		s.print_area = formula.rename_sheet(s.print_area, old, new_name)
 	}
-	return out.bytestr()
-}
-
-fn is_name_char(c u8) bool {
-	return (c >= `a` && c <= `z`) || (c >= `A` && c <= `Z`) || (c >= `0` && c <= `9`)
-		|| c == `_` || c == `.` || c >= 0x80
 }

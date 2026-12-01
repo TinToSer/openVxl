@@ -45,8 +45,10 @@ mut:
 	entry     zip.StreamEntry
 	started   bool
 	last_row  int
+	max_col   int
 	row_count int
 	buf       strings.Builder
+	col_names []string // cached column letters, grown lazily
 	sst       SharedStrings // unused: streamed strings are inline
 }
 
@@ -168,10 +170,18 @@ fn (mut sw StreamWriter) write_cells(row int, col int, cells []StreamCell, opts 
 		sw.state.buf.write_string('/>')
 	} else {
 		sw.state.buf.write_u8(`>`)
-		mut names := []string{len: col + cells.len + 1}
+		need := col + cells.len + 1
+		if sw.state.col_names.len < need {
+			old := sw.state.col_names.len
+			for c_idx in old .. need {
+				sw.state.col_names << if c_idx == 0 { '' } else { coord.col_name(c_idx) }
+			}
+		}
+		if col + cells.len - 1 > sw.state.max_col {
+			sw.state.max_col = col + cells.len - 1
+		}
 		for i, sc in cells {
 			c := col + i
-			names[c] = coord.col_name(c)
 			mut value := sc.value.normalized()
 			mut ftext := if sc.formula.starts_with('=') { sc.formula[1..] } else { sc.formula }
 			if ftext == '' {
@@ -198,7 +208,8 @@ fn (mut sw StreamWriter) write_cells(row int, col int, cells []StreamCell, opts 
 				style:   style
 				formula: ftext
 			}
-			write_cell(mut sw.state.buf, row, &cell, names, mut sw.state.sst, epoch, true)
+			write_cell(mut sw.state.buf, row, &cell, sw.state.col_names, mut sw.state.sst, epoch,
+				true)
 		}
 		sw.state.buf.write_string('</row>')
 	}
@@ -220,4 +231,27 @@ pub fn (mut sw StreamWriter) flush() ! {
 // rows_written returns how many rows were written so far.
 pub fn (sw &StreamWriter) rows_written() int {
 	return sw.state.row_count
+}
+
+// max_row returns the highest row number written so far.
+pub fn (sw &StreamWriter) max_row() int {
+	return sw.state.last_row
+}
+
+// max_col returns the highest column number written so far.
+pub fn (sw &StreamWriter) max_col() int {
+	return sw.state.max_col
+}
+
+// set_col_width sets column width on the streamed sheet (must be called before the first row).
+pub fn (mut sw StreamWriter) set_col_width(cols string, width f64) ! {
+	if sw.state.started {
+		return error('openvxl: set_col_width on a StreamWriter must be called before writing rows')
+	}
+	sw.ws.set_col_width(cols, width)!
+}
+
+// merge_cells registers a merged range on the streamed sheet (allowed at any time before save).
+pub fn (mut sw StreamWriter) merge_cells(range_ref string) ! {
+	sw.ws.merge_cells(range_ref)!
 }

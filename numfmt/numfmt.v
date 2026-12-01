@@ -86,14 +86,24 @@ pub:
 // Formatter caches parsed format codes; reuse one when formatting many cells.
 pub struct Formatter {
 pub mut:
-	epoch xdate.Epoch
+	epoch  xdate.Epoch
+	locale Locale = locale_en_us()
 mut:
 	cache map[string][]Section
 }
 
 pub fn new_formatter(epoch xdate.Epoch) Formatter {
 	return Formatter{
-		epoch: epoch
+		epoch:  epoch
+		locale: locale_en_us()
+	}
+}
+
+// new_formatter_locale creates a Formatter using a specific locale (e.g. locale_de_de()).
+pub fn new_formatter_locale(epoch xdate.Epoch, locale Locale) Formatter {
+	return Formatter{
+		epoch:  epoch
+		locale: locale
 	}
 }
 
@@ -775,6 +785,29 @@ fn render_plain(s &Section, v f64) string {
 	return sb.str()
 }
 
+fn render_number_locale(s &Section, v f64, loc Locale) string {
+	dec := if loc.decimal.len > 0 { loc.decimal } else { '.' }
+	thou := if loc.thousands.len > 0 { loc.thousands } else { ',' }
+	raw := render_number(s, v)
+	if dec == '.' && thou == ',' {
+		return raw
+	}
+	// Swap decimal/thousands separators only in numeric characters (preserve literals where possible)
+	mut out := strings.new_builder(raw.len + 4)
+	for i, ch in raw {
+		if ch == `,` && s.thousands && i > 0 && raw[i - 1] >= `0` && raw[i - 1] <= `9`
+			&& i + 1 < raw.len && raw[i + 1] >= `0` && raw[i + 1] <= `9` {
+			out.write_string(thou)
+		} else if ch == `.` && ((i > 0 && raw[i - 1] >= `0` && raw[i - 1] <= `9`)
+			|| (i + 1 < raw.len && raw[i + 1] >= `0` && raw[i + 1] <= `9`)) {
+			out.write_string(dec)
+		} else {
+			out.write_u8(ch)
+		}
+	}
+	return out.str()
+}
+
 fn render_exp(s &Section, v f64) string {
 	mut exp_idx := -1
 	for i, t in s.toks {
@@ -1083,7 +1116,7 @@ fn render_text_section(s &Section, text string) string {
 	return sb.str()
 }
 
-fn render_date(s &Section, serial f64, epoch xdate.Epoch) string {
+fn render_date(s &Section, serial f64, epoch xdate.Epoch, loc Locale) string {
 	if serial < 0 {
 		return '##########'
 	}
@@ -1106,12 +1139,31 @@ fn render_date(s &Section, serial f64, epoch xdate.Epoch) string {
 				}
 			}
 			.month {
+				ms := if loc.months.len == 12 { loc.months } else { month_names }
+				mshort := if loc.months_short.len == 12 { loc.months_short } else { []string{} }
 				match t.n {
-					1 { sb.write_string('${dt.month}') }
-					2 { sb.write_string('${dt.month:02}') }
-					3 { sb.write_string(month_names[dt.month - 1][..3]) }
-					4 { sb.write_string(month_names[dt.month - 1]) }
-					else { sb.write_string(month_names[dt.month - 1][..1]) }
+					1 {
+						sb.write_string('${dt.month}')
+					}
+					2 {
+						sb.write_string('${dt.month:02}')
+					}
+					3 {
+						if mshort.len == 12 {
+							sb.write_string(mshort[dt.month - 1])
+						} else {
+							sb.write_string(ms[dt.month - 1][..3])
+						}
+					}
+					4 {
+						sb.write_string(ms[dt.month - 1])
+					}
+					else {
+						runes := ms[dt.month - 1].runes()
+						if runes.len > 0 {
+							sb.write_string(runes[0].str())
+						}
+					}
 				}
 			}
 			.day {
@@ -1120,11 +1172,25 @@ fn render_date(s &Section, serial f64, epoch xdate.Epoch) string {
 				early := epoch == .windows1900 && dt.year == 1900
 					&& (dt.month == 1 || dt.month == 2)
 				wdi := if early { (wd + 6) % 7 } else { wd }
+				ds := if loc.days.len == 7 { loc.days } else { day_names }
+				dshort := if loc.days_short.len == 7 { loc.days_short } else { []string{} }
 				match t.n {
-					1 { sb.write_string('${dt.day}') }
-					2 { sb.write_string('${dt.day:02}') }
-					3 { sb.write_string(day_names[wdi][..3]) }
-					else { sb.write_string(day_names[wdi]) }
+					1 {
+						sb.write_string('${dt.day}')
+					}
+					2 {
+						sb.write_string('${dt.day:02}')
+					}
+					3 {
+						if dshort.len == 7 {
+							sb.write_string(dshort[wdi])
+						} else {
+							sb.write_string(ds[wdi][..3])
+						}
+					}
+					else {
+						sb.write_string(ds[wdi])
+					}
 				}
 			}
 			.hour {
@@ -1192,7 +1258,7 @@ pub fn (mut f Formatter) format_ex(v f64, code string) Formatted {
 	av := if use_abs && v < 0 { -v } else { v }
 	text := match s.kind {
 		.date {
-			render_date(s, v, f.epoch)
+			render_date(s, v, f.epoch, f.locale)
 		}
 		.general {
 			render_general_section(s, av)
@@ -1201,7 +1267,7 @@ pub fn (mut f Formatter) format_ex(v f64, code string) Formatted {
 			render_text_section(s, format_general(v))
 		}
 		.number {
-			mut body := render_number(s, if av < 0 { -av } else { av })
+			mut body := render_number_locale(s, if av < 0 { -av } else { av }, f.locale)
 			// the minus sign belongs in front when the section does not carry it
 			if v < 0 && !use_abs && !s.literal_only {
 				body = '-' + body

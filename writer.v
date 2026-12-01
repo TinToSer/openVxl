@@ -19,13 +19,15 @@ struct PendingFile {
 
 struct Packager {
 mut:
-	wb    &Workbook
-	files []PendingFile
-	level int = 6
-	ct    ContentTypes
-	namer PartNamer
-	sst   SharedStrings
-	media map[string]string // image bytes key -> part name
+	wb            &Workbook
+	files         []PendingFile
+	level         int = 6
+	ct            ContentTypes
+	namer         PartNamer
+	sst           SharedStrings
+	media         map[string]string // image bytes key -> part name
+	pivot_caches  []PivotCacheRef
+	next_cache_id int = 1
 	// overrides replace the bytes of a preserved part for this save only
 	overrides map[string][]u8
 }
@@ -228,7 +230,7 @@ fn abs_titles(s string) string {
 	return '$${s}'
 }
 
-fn workbook_xml(wb &Workbook, sheet_rids []string, sheet_ids []int) string {
+fn workbook_xml(wb &Workbook, sheet_rids []string, sheet_ids []int, pivot_caches []PivotCacheRef) string {
 	mut w := xml.new_writer()
 	w.declaration()
 	w.start('workbook', 'xmlns', ns_main, 'xmlns:r', ns_r)
@@ -349,7 +351,24 @@ fn workbook_xml(wb &Workbook, sheet_rids []string, sheet_ids []int) string {
 	w.empty('calcPr', ...ca)
 	w.raw(wb.raw['oleSize'] or { '' })
 	w.raw(wb.raw['customWorkbookViews'] or { '' })
-	w.raw(wb.raw['pivotCaches'] or { '' })
+	if pivot_caches.len > 0 {
+		existing_pc := wb.raw['pivotCaches'] or { '' }
+		if existing_pc != '' && existing_pc.contains('</pivotCaches>') {
+			mut extra := ''
+			for pc in pivot_caches {
+				extra += '<pivotCache cacheId="${pc.cache_id}" r:id="${pc.rid}"/>'
+			}
+			w.raw(existing_pc.replace('</pivotCaches>', extra + '</pivotCaches>'))
+		} else {
+			w.start('pivotCaches')
+			for pc in pivot_caches {
+				w.empty('pivotCache', 'cacheId', '${pc.cache_id}', 'r:id', pc.rid)
+			}
+			w.end()
+		}
+	} else {
+		w.raw(wb.raw['pivotCaches'] or { '' })
+	}
 	w.raw(wb.raw['smartTagPr'] or { '' })
 	w.raw(wb.raw['smartTagTypes'] or { '' })
 	w.raw(wb.raw['webPublishing'] or { '' })
@@ -387,23 +406,24 @@ pub fn (mut wb Workbook) to_bytes() ![]u8 {
 	for i in 0 .. wb.sheets.len {
 		mut ws := wb.sheets[i]
 		mut part := ''
-		mut ctype := ct_worksheet
-		if ws.opaque {
+		mut rel_type := rel_worksheet
+		if ws.is_chart_sheet {
+			part = p.namer.next('xl/chartsheets', 'sheet', 'xml')
+			p.write_chart_sheet(mut ws, part, i == wb.view.active_tab)!
+			rel_type = rel_chartsheet
+		} else if ws.opaque {
 			part = ws.opaque_part
-			ctype = ws.opaque_ct
+			rel_type = ws.opaque_rel
 		} else {
 			part = p.namer.next('xl/worksheets', 'sheet', 'xml')
-			p.write_worksheet(mut ws, part, i)!
+			p.write_worksheet(mut ws, part, i, mut wb_rels)!
 		}
 		rid := next_rid(wb_rels)
 		wb_rels << RawRel{
 			id:     rid
-			typ:    if ws.opaque { ws.opaque_rel } else { rel_worksheet }
+			typ:    rel_type
 			part:   part
 			target: part
-		}
-		if ctype != '' && !ws.opaque {
-			// content type already registered by write_worksheet
 		}
 		sheet_rids << rid
 		sheet_ids << next_sheet_id
@@ -440,7 +460,7 @@ pub fn (mut wb Workbook) to_bytes() ![]u8 {
 	// ---- workbook
 	macro := wb.macro_enabled
 	p.add_xml('xl/workbook.xml', if macro { ct_workbook_macro } else { ct_workbook }, workbook_xml(wb,
-		sheet_rids, sheet_ids))!
+		sheet_rids, sheet_ids, p.pivot_caches))!
 	p.add_xml('xl/_rels/workbook.xml.rels', '', rels_xml(wb_rels, 'xl/workbook.xml'))!
 	// ---- document properties
 	mut props := wb.props
@@ -557,7 +577,7 @@ fn (mut p Packager) assign_object_ids() {
 	}
 }
 
-fn (mut p Packager) write_worksheet(mut ws Worksheet, part string, index int) ! {
+fn (mut p Packager) write_worksheet(mut ws Worksheet, part string, index int, mut wb_rels []RawRel) ! {
 	mut wb := p.wb
 	mut rels := ws.preserved_rels.clone()
 	mut links := SheetLinks{}
@@ -574,9 +594,21 @@ fn (mut p Packager) write_worksheet(mut ws Worksheet, part string, index int) ! 
 			links.hyperlink_rids[i] = rid
 		}
 	}
-	// drawing (pictures + charts, possibly merged into a preserved drawing)
-	if ws.pictures.len > 0 || ws.charts.len > 0 || ws.preserved_drawing != '' {
+	// drawing (pictures + charts + shapes, possibly merged into a preserved drawing)
+	if ws.pictures.len > 0 || ws.charts.len > 0 || ws.shapes.len > 0 || ws.preserved_drawing != '' {
 		links.drawing_rid = p.write_drawing(mut ws, mut rels)!
+	}
+	// sheet background picture
+	if ws.background_data.len > 0 {
+		bg_part := p.media_part(ws.background_data, ws.background_ext)!
+		rid := next_rid(rels)
+		rels << RawRel{
+			id:     rid
+			typ:    rel_image
+			part:   bg_part
+			target: bg_part
+		}
+		links.bg_rid = rid
 	}
 	// comments + legacy VML
 	if ws.comments.len > 0 {
@@ -586,6 +618,10 @@ fn (mut p Packager) write_worksheet(mut ws Worksheet, part string, index int) ! 
 	for mut t in ws.tables {
 		rid := p.write_table(mut ws, mut t, mut rels)!
 		links.table_rids << rid
+	}
+	// pivot tables
+	if ws.pivot_tables.len > 0 {
+		p.write_pivot_tables(mut ws, mut rels, mut wb_rels)!
 	}
 	selected := index == wb.view.active_tab
 	if !isnil(ws.stream) {

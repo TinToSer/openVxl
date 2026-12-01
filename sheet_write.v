@@ -11,6 +11,7 @@ struct SheetLinks {
 mut:
 	drawing_rid    string
 	legacy_rid     string
+	bg_rid         string
 	table_rids     []string
 	hyperlink_rids map[int]string // index into ws.hyperlinks
 }
@@ -930,12 +931,68 @@ fn sheet_head(ws &Worksheet, selected bool, with_dimension bool) string {
 	return sb.str()
 }
 
+fn write_protected_ranges(ws &Worksheet) string {
+	if ws.protected_ranges.len == 0 {
+		return ws.raw['protectedRanges'] or { '' }
+	}
+	mut w := xml.new_writer()
+	w.start('protectedRanges')
+	for pr in ws.protected_ranges {
+		mut a := ['sqref', pr.sqref, 'name', pr.name]
+		if pr.password != '' {
+			a << ['password', pr.password]
+		}
+		w.empty('protectedRange', ...a)
+	}
+	return w.str()
+}
+
+fn write_ignored_errors(ws &Worksheet) string {
+	if ws.ignored_errors.len == 0 {
+		return ws.raw['ignoredErrors'] or { '' }
+	}
+	mut w := xml.new_writer()
+	w.start('ignoredErrors')
+	for ie in ws.ignored_errors {
+		mut a := ['sqref', ie.sqref]
+		if ie.eval_error {
+			a << ['evalError', '1']
+		}
+		if ie.two_digit_text_year {
+			a << ['twoDigitTextYear', '1']
+		}
+		if ie.number_stored_as_text {
+			a << ['numberStoredAsText', '1']
+		}
+		if ie.formula {
+			a << ['formula', '1']
+		}
+		if ie.formula_range {
+			a << ['formulaRange', '1']
+		}
+		if ie.unlocked_formula {
+			a << ['unlockedFormula', '1']
+		}
+		if ie.empty_cell_ref {
+			a << ['emptyCellReference', '1']
+		}
+		if ie.list_data_validation {
+			a << ['listDataValidation', '1']
+		}
+		if ie.calculated_column {
+			a << ['calculatedColumn', '1']
+		}
+		w.empty('ignoredError', ...a)
+	}
+	return w.str()
+}
+
 // sheet_tail returns everything that follows </sheetData>, in schema order.
 fn sheet_tail(mut wb Workbook, mut ws Worksheet, links &SheetLinks) string {
 	mut sb := strings.new_builder(2048)
 	sb.write_string(ws.raw['sheetCalcPr'] or { '' })
 	sb.write_string(write_sheet_protection(ws.protection))
-	sb.write_string(ws.raw['protectedRanges'] or { '' })
+	sb.write_string(write_protected_ranges(ws))
 	sb.write_string(ws.raw['scenarios'] or { '' })
 	sb.write_string(write_auto_filter(ws.auto_filter))
 	sb.write_string(ws.raw['sortState'] or { '' })
@@ -955,7 +1012,7 @@ fn sheet_tail(mut wb Workbook, mut ws Worksheet, links &SheetLinks) string {
 	sb.write_string(write_breaks('colBreaks', ws.col_breaks))
 	sb.write_string(ws.raw['customProperties'] or { '' })
 	sb.write_string(ws.raw['cellWatches'] or { '' })
-	sb.write_string(ws.raw['ignoredErrors'] or { '' })
+	sb.write_string(write_ignored_errors(ws))
 	sb.write_string(ws.raw['smartTags'] or { '' })
 	if links.drawing_rid != '' {
 		sb.write_string('<drawing r:id="${links.drawing_rid}"/>')
@@ -965,7 +1022,11 @@ fn sheet_tail(mut wb Workbook, mut ws Worksheet, links &SheetLinks) string {
 	}
 	sb.write_string(ws.raw['legacyDrawingHF'] or { '' })
 	sb.write_string(ws.raw['drawingHF'] or { '' })
-	sb.write_string(ws.raw['picture'] or { '' })
+	if links.bg_rid != '' {
+		sb.write_string('<picture r:id="${links.bg_rid}"/>')
+	} else {
+		sb.write_string(ws.raw['picture'] or { '' })
+	}
 	sb.write_string(ws.raw['oleObjects'] or { '' })
 	sb.write_string(ws.raw['controls'] or { '' })
 	sb.write_string(ws.raw['webPublishItems'] or { '' })

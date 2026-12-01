@@ -1,8 +1,11 @@
 module openvxl
 
 import os
+import time
 import openvxl.zip
 import openvxl.xml
+import openvxl.numfmt
+import openvxl.xdate
 
 // ReadOnlyWorkbook gives forward-only access to the rows of large sheets
 // without building the whole cell model (openpyxl's read_only mode).  Styles
@@ -18,8 +21,13 @@ mut:
 
 // open_read_only opens a workbook for streaming reads.
 pub fn open_read_only(path string) !&ReadOnlyWorkbook {
+	return open_read_only_with(path, OpenOptions{})
+}
+
+// open_read_only_with opens a workbook for streaming reads with options (e.g. password).
+pub fn open_read_only_with(path string, opts OpenOptions) !&ReadOnlyWorkbook {
 	data := os.read_bytes(path) or { return error('openvxl: cannot read ${path}: ${err}') }
-	return open_read_only_bytes(data, OpenOptions{})
+	return open_read_only_bytes(data, opts)
 }
 
 pub fn open_read_only_bytes(data []u8, opts OpenOptions) !&ReadOnlyWorkbook {
@@ -60,6 +68,11 @@ pub fn (b &ReadOnlyWorkbook) styles() &StyleSheet {
 	return b.ctx.wb.styles
 }
 
+// epoch returns the workbook's date epoch (1900 or 1904).
+pub fn (b &ReadOnlyWorkbook) epoch() xdate.Epoch {
+	return b.ctx.epoch()
+}
+
 // RowData is one row produced by a RowIter.
 pub struct RowData {
 pub:
@@ -94,6 +107,57 @@ pub fn (r &RowData) get(col int) CellValue {
 		}
 	}
 	return CellValue(Empty{})
+}
+
+// display_values returns the row's cells rendered through their number formats
+// (matching Excel's display text), from column A to the last populated cell.
+pub fn (r &RowData) display_values(styles &StyleSheet, epoch xdate.Epoch) []string {
+	if r.cells.len == 0 {
+		return []string{}
+	}
+	last := r.cells[r.cells.len - 1].col
+	mut out := []string{len: last}
+	mut f := numfmt.new_formatter(epoch)
+	for c in r.cells {
+		code := styles.number_format(c.style)
+		out[c.col - 1] = match c.value {
+			Empty {
+				''
+			}
+			string {
+				f.format_text(c.value, code)
+			}
+			int {
+				f.format_f64(f64(c.value), code)
+			}
+			i64 {
+				f.format_f64(f64(c.value), code)
+			}
+			f64 {
+				f.format_f64(c.value, code)
+			}
+			bool {
+				if c.value { 'TRUE' } else { 'FALSE' }
+			}
+			CellError {
+				c.value.str()
+			}
+			xdate.DateTime {
+				f.format_f64(xdate.to_serial(c.value, epoch), if xdate.is_date_format(code) {
+					code
+				} else {
+					'yyyy-mm-dd h:mm:ss'
+				})
+			}
+			time.Time {
+				c.value.format_ss()
+			}
+			RichText {
+				c.value.plain()
+			}
+		}
+	}
+	return out
 }
 
 // RowIter walks the rows of one sheet.

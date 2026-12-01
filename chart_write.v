@@ -220,12 +220,18 @@ enum ChartFamily {
 	line
 	area
 	pie
+	of_pie
 	doughnut
 	radar
 	scatter
 	bubble
 	bar3d
+	line3d
+	area3d
 	pie3d
+	stock
+	surface
+	surface3d
 }
 
 fn family_of(t ChartType) ChartFamily {
@@ -234,12 +240,19 @@ fn family_of(t ChartType) ChartFamily {
 		.line, .line_stacked, .line_percent_stacked { .line }
 		.area, .area_stacked, .area_percent_stacked { .area }
 		.pie { .pie }
+		.pie_of_pie, .bar_of_pie { .of_pie }
 		.doughnut { .doughnut }
 		.radar, .radar_filled { .radar }
-		.scatter, .scatter_smooth, .scatter_lines { .scatter }
+		.scatter, .scatter_smooth, .scatter_smooth_no_markers, .scatter_lines,
+		.scatter_lines_no_markers { .scatter }
 		.bubble { .bubble }
 		.col_3d, .bar_3d { .bar3d }
+		.line_3d { .line3d }
+		.area_3d { .area3d }
 		.pie_3d { .pie3d }
+		.stock_hlc, .stock_ohlc { .stock }
+		.surface { .surface }
+		.surface_3d { .surface3d }
 	}
 }
 
@@ -299,9 +312,10 @@ fn write_series(mut w xml.Writer, s ChartSeries, fam ChartFamily, ctype ChartTyp
 	if fam == .bar || fam == .bar3d || fam == .bubble {
 		c_bool(mut w, 'c:invertIfNegative', s.invert_if_negative)
 	}
-	if fam == .line || fam == .scatter || fam == .radar {
+	if fam == .line || fam == .line3d || fam == .scatter || fam == .radar || fam == .stock {
 		mut m := s.marker
-		if fam == .line && ctype == .line && m.symbol == '' {
+		if (fam == .line && ctype == .line && m.symbol == '')
+			|| ctype == .scatter_smooth_no_markers || ctype == .scatter_lines_no_markers {
 			m.symbol = 'none'
 		}
 		write_marker(mut w, m)
@@ -318,8 +332,9 @@ fn write_series(mut w xml.Writer, s ChartSeries, fam ChartFamily, ctype ChartTyp
 		w.end()
 	}
 	labels := if s.labels.enabled { s.labels } else { c.data_labels }
-	write_data_labels(mut w, labels, fam == .pie || fam == .pie3d || fam == .doughnut)
-	if fam != .pie && fam != .doughnut && fam != .pie3d {
+	write_data_labels(mut w, labels, fam == .pie || fam == .pie3d || fam == .of_pie || fam == .doughnut)
+	if fam != .pie && fam != .doughnut && fam != .pie3d && fam != .of_pie && fam != .surface
+		&& fam != .surface3d {
 		write_trendline(mut w, s.trendline)
 	}
 	if fam == .scatter || fam == .bubble {
@@ -357,7 +372,8 @@ fn write_series(mut w xml.Writer, s ChartSeries, fam ChartFamily, ctype ChartTyp
 		w.end()
 	}
 	if fam == .line || fam == .scatter {
-		c_bool(mut w, 'c:smooth', s.smooth || ctype == .scatter_smooth)
+		c_bool(mut w, 'c:smooth', s.smooth || ctype == .scatter_smooth
+			|| ctype == .scatter_smooth_no_markers)
 	}
 	w.end()
 }
@@ -461,6 +477,22 @@ fn write_val_ax(mut w xml.Writer, id int, cross int, pos string, a ChartAxis, cr
 	w.end()
 }
 
+fn write_ser_ax(mut w xml.Writer, id int, cross int) {
+	w.start('c:serAx')
+	c_val(mut w, 'c:axId', '${id}')
+	w.start('c:scaling')
+	c_val(mut w, 'c:orientation', 'minMax')
+	w.end()
+	c_bool(mut w, 'c:delete', false)
+	c_val(mut w, 'c:axPos', 'b')
+	c_val(mut w, 'c:majorTickMark', 'out')
+	c_val(mut w, 'c:minorTickMark', 'none')
+	c_val(mut w, 'c:tickLblPos', 'nextTo')
+	c_val(mut w, 'c:crossAx', '${cross}')
+	c_val(mut w, 'c:crosses', 'autoZero')
+	w.end()
+}
+
 // write_chart_group emits one chart-type element with its series.
 fn write_chart_group(mut w xml.Writer, c &Chart, ctype ChartType, series []ChartSeries, first_idx int, ax_cat int, ax_val int) {
 	fam := family_of(ctype)
@@ -487,24 +519,29 @@ fn write_chart_group(mut w xml.Writer, c &Chart, ctype ChartType, series []Chart
 			c_val(mut w, 'c:axId', '${ax_cat}')
 			c_val(mut w, 'c:axId', '${ax_val}')
 			if fam == .bar3d {
-				c_val(mut w, 'c:axId', '0')
+				c_val(mut w, 'c:axId', '300')
 			}
 			w.end()
 		}
-		.line {
-			w.start('c:lineChart')
+		.line, .line3d {
+			w.start(if fam == .line3d { 'c:line3DChart' } else { 'c:lineChart' })
 			c_val(mut w, 'c:grouping', grouping)
 			c_bool(mut w, 'c:varyColors', false)
 			for i, s in series {
 				write_series(mut w, s, fam, ctype, first_idx + i, c)
 			}
-			c_bool(mut w, 'c:marker', true)
+			if fam == .line {
+				c_bool(mut w, 'c:marker', true)
+			}
 			c_val(mut w, 'c:axId', '${ax_cat}')
 			c_val(mut w, 'c:axId', '${ax_val}')
+			if fam == .line3d {
+				c_val(mut w, 'c:axId', '300')
+			}
 			w.end()
 		}
-		.area {
-			w.start('c:areaChart')
+		.area, .area3d {
+			w.start(if fam == .area3d { 'c:area3DChart' } else { 'c:areaChart' })
 			c_val(mut w, 'c:grouping', grouping)
 			c_bool(mut w, 'c:varyColors', false)
 			for i, s in series {
@@ -512,6 +549,9 @@ fn write_chart_group(mut w xml.Writer, c &Chart, ctype ChartType, series []Chart
 			}
 			c_val(mut w, 'c:axId', '${ax_cat}')
 			c_val(mut w, 'c:axId', '${ax_val}')
+			if fam == .area3d {
+				c_val(mut w, 'c:axId', '300')
+			}
 			w.end()
 		}
 		.pie, .pie3d {
@@ -523,6 +563,17 @@ fn write_chart_group(mut w xml.Writer, c &Chart, ctype ChartType, series []Chart
 			if fam == .pie {
 				c_val(mut w, 'c:firstSliceAng', '${c.first_slice_angle}')
 			}
+			w.end()
+		}
+		.of_pie {
+			w.start('c:ofPieChart')
+			c_val(mut w, 'c:ofPieType', if ctype == .bar_of_pie { 'bar' } else { 'pie' })
+			c_bool(mut w, 'c:varyColors', c.vary_colors)
+			for i, s in series {
+				write_series(mut w, s, fam, ctype, first_idx + i, c)
+			}
+			c_val(mut w, 'c:gapWidth', '150')
+			c_val(mut w, 'c:secondPieSize', '75')
 			w.end()
 		}
 		.doughnut {
@@ -550,7 +601,9 @@ fn write_chart_group(mut w xml.Writer, c &Chart, ctype ChartType, series []Chart
 			w.start('c:scatterChart')
 			style := match ctype {
 				.scatter_smooth { 'smoothMarker' }
+				.scatter_smooth_no_markers { 'smooth' }
 				.scatter_lines { 'lineMarker' }
+				.scatter_lines_no_markers { 'line' }
 				else { 'lineMarker' }
 			}
 
@@ -582,17 +635,48 @@ fn write_chart_group(mut w xml.Writer, c &Chart, ctype ChartType, series []Chart
 			c_val(mut w, 'c:axId', '${ax_val}')
 			w.end()
 		}
+		.stock {
+			w.start('c:stockChart')
+			for i, s in series {
+				write_series(mut w, s, fam, ctype, first_idx + i, c)
+			}
+			w.empty('c:hiLowLines')
+			if ctype == .stock_ohlc {
+				w.start('c:upDownBars')
+				c_val(mut w, 'c:gapWidth', '150')
+				w.empty('c:upBars')
+				w.empty('c:downBars')
+				w.end()
+			}
+			c_val(mut w, 'c:axId', '${ax_cat}')
+			c_val(mut w, 'c:axId', '${ax_val}')
+			w.end()
+		}
+		.surface, .surface3d {
+			w.start(if fam == .surface3d { 'c:surface3DChart' } else { 'c:surfaceChart' })
+			c_bool(mut w, 'c:wireframe', false)
+			for i, s in series {
+				write_series(mut w, s, fam, ctype, first_idx + i, c)
+			}
+			c_val(mut w, 'c:axId', '${ax_cat}')
+			c_val(mut w, 'c:axId', '${ax_val}')
+			c_val(mut w, 'c:axId', '300')
+			w.end()
+		}
 	}
 }
 
 // chart_xml renders a complete chart part.
-fn chart_xml(c &Chart) string {
+fn chart_xml(c &Chart, date1904 bool) string {
 	mut w := xml.new_writer()
 	w.declaration()
 	w.start('c:chartSpace', 'xmlns:c', ns_c, 'xmlns:a', ns_a, 'xmlns:r', ns_r)
-	c_bool(mut w, 'c:date1904', false)
+	c_bool(mut w, 'c:date1904', date1904)
 	c_val(mut w, 'c:lang', 'en-US')
 	c_bool(mut w, 'c:roundedCorners', c.rounded_corners)
+	if c.style > 0 {
+		c_val(mut w, 'c:style', '${c.style}')
+	}
 	w.start('c:chart')
 	if c.title != '' {
 		write_rich_title(mut w, c.title, c.title_font, c.title_overlay)
@@ -601,12 +685,14 @@ fn chart_xml(c &Chart) string {
 		c_bool(mut w, 'c:autoTitleDeleted', true)
 	}
 	fam := family_of(c.typ)
-	is_3d := fam == .bar3d || fam == .pie3d
+	is_3d := fam == .bar3d || fam == .line3d || fam == .area3d || fam == .pie3d || fam == .surface3d
+	needs_ser_ax := fam == .bar3d || fam == .line3d || fam == .area3d || fam == .surface
+		|| fam == .surface3d
 	if is_3d {
 		w.start('c:view3D')
 		c_val(mut w, 'c:rotX', '15')
 		c_val(mut w, 'c:rotY', '20')
-		c_bool(mut w, 'c:rAngAx', fam == .bar3d)
+		c_bool(mut w, 'c:rAngAx', fam != .pie3d)
 		w.end()
 	}
 	w.start('c:plotArea')
@@ -625,7 +711,7 @@ fn chart_xml(c &Chart) string {
 		primary = secondary.clone()
 		secondary = []ChartSeries{}
 	}
-	has_axes := fam != .pie && fam != .doughnut && fam != .pie3d
+	has_axes := fam != .pie && fam != .doughnut && fam != .pie3d && fam != .of_pie
 	write_chart_group(mut w, c, c.typ, primary, 0, 10, 100)
 	mut next_idx := primary.len
 	mut combo_secondary := false
@@ -658,19 +744,34 @@ fn chart_xml(c &Chart) string {
 		if fam == .scatter || fam == .bubble {
 			write_val_ax(mut w, 10, 100, 'b', c.x_axis, 'midCat', false, '', false)
 			write_val_ax(mut w, 100, 10, 'l', c.y_axis, 'midCat', false, '', true)
+			if combo_secondary {
+				write_val_ax(mut w, 20, 200, 't', c.x2_axis, 'midCat', true, '', false)
+				write_val_ax(mut w, 200, 20, 'r', c.y2_axis, 'midCat', false, 'max', false)
+			}
 		} else {
 			horizontal := bar_dir(c.typ) == 'bar' && (fam == .bar || fam == .bar3d)
 			cat_pos := if horizontal { 'l' } else { 'b' }
 			val_pos := if horizontal { 'b' } else { 'l' }
-			cross_between := if fam == .area { 'midCat' } else { 'between' }
+			cross_between := if fam == .area || fam == .area3d { 'midCat' } else { 'between' }
 			write_cat_ax(mut w, 10, 100, cat_pos, c.x_axis, false)
 			write_val_ax(mut w, 100, 10, val_pos, c.y_axis, cross_between, false, '', true)
+			if needs_ser_ax {
+				write_ser_ax(mut w, 300, 100)
+			}
 			if combo_secondary {
-				write_cat_ax(mut w, 20, 200, cat_pos, ChartAxis{}, true)
-				write_val_ax(mut w, 200, 20, if horizontal { 't' } else { 'r' }, ChartAxis{},
+				write_cat_ax(mut w, 20, 200, cat_pos, c.x2_axis, c.x2_axis.title == '')
+				write_val_ax(mut w, 200, 20, if horizontal { 't' } else { 'r' }, c.y2_axis,
 					cross_between, false, 'max', false)
 			}
 		}
+	}
+	if c.show_data_table && has_axes {
+		w.start('c:dTable')
+		c_bool(mut w, 'c:showHorzBorder', true)
+		c_bool(mut w, 'c:showVertBorder', true)
+		c_bool(mut w, 'c:showOutline', true)
+		c_bool(mut w, 'c:showKeys', true)
+		w.end()
 	}
 	if c.plot_area_fill != '' {
 		w.start('c:spPr')
@@ -709,6 +810,6 @@ fn chart_xml(c &Chart) string {
 
 fn (mut p Packager) write_chart(c Chart) !string {
 	part := p.namer.next('xl/charts', 'chart', 'xml')
-	p.add_xml(part, ct_chart, chart_xml(&c))!
+	p.add_xml(part, ct_chart, chart_xml(&c, p.wb.date1904))!
 	return part
 }

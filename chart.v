@@ -15,16 +15,26 @@ pub enum ChartType {
 	area_stacked
 	area_percent_stacked
 	pie
+	pie_of_pie
+	bar_of_pie
 	doughnut
 	radar
 	radar_filled
 	scatter
 	scatter_smooth
+	scatter_smooth_no_markers
 	scatter_lines
+	scatter_lines_no_markers
 	bubble
 	col_3d
 	bar_3d
+	line_3d
+	area_3d
 	pie_3d
+	stock_hlc
+	stock_ohlc
+	surface
+	surface_3d
 }
 
 pub struct ChartFont {
@@ -120,6 +130,8 @@ pub mut:
 	legend_font       ChartFont
 	x_axis            ChartAxis
 	y_axis            ChartAxis
+	x2_axis           ChartAxis // secondary category/X axis (for combo / secondary series)
+	y2_axis           ChartAxis // secondary value/Y axis
 	width             int = 480 // pixels
 	height            int = 288
 	offset_x          int

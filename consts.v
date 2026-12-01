@@ -40,6 +40,7 @@ const rel_vml = rel_office + '/vmlDrawing'
 const rel_table = rel_office + '/table'
 const rel_pivot_table = rel_office + '/pivotTable'
 const rel_pivot_cache = rel_office + '/pivotCacheDefinition'
+const rel_pivot_records = rel_office + '/pivotCacheRecords'
 const rel_core = 'http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties'
 const rel_app = rel_office + '/extended-properties'
 const rel_custom = rel_office + '/custom-properties'
@@ -62,6 +63,9 @@ const ct_chart = 'application/vnd.openxmlformats-officedocument.drawingml.chart+
 const ct_comments = 'application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml'
 const ct_table = 'application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml'
 const ct_vml = 'application/vnd.openxmlformats-officedocument.vmlDrawing'
+const ct_pivot_table = 'application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml'
+const ct_pivot_cache_def = 'application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml'
+const ct_pivot_cache_rec = 'application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml'
 
 // Excel limits
 pub const max_sheet_name_len = 31

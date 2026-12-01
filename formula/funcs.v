@@ -19,6 +19,12 @@ fn build_functions() map[string]FnSpec {
 	reg_date(mut m)
 	reg_info(mut m)
 	reg_fin(mut m)
+	reg_modern(mut m)
+	reg_matrix(mut m)
+	reg_db(mut m)
+	reg_dist(mut m)
+	reg_eng(mut m)
+	reg_fin_ext(mut m)
 	return m
 }
 

@@ -1,5 +1,6 @@
 module openvxl
 
+import math
 import time
 import openvxl.coord
 import openvxl.formula
@@ -7,29 +8,44 @@ import openvxl.numfmt
 import openvxl.xdate
 
 // CalcEngine evaluates the formulas of a workbook.  Results are memoised and
-// circular references are reported as #CIRCULAR! instead of looping.
+// circular references are reported as #CIRCULAR! (or solved iteratively when
+// wb.calc.iterate is true).
 @[heap]
 struct CalcEngine {
 mut:
-	wb       &Workbook
-	ev       formula.Evaluator
-	cache    map[string]formula.Value
-	visiting map[string]bool
-	cur_row  int
-	cur_col  int
+	wb        &Workbook
+	ev        formula.Evaluator
+	cache     map[string]formula.Value
+	prev_vals map[string]formula.Value // previous iteration values when iterate == true
+	spills    map[string]formula.Array // dynamic array spill results keyed by anchor cell key
+	visiting  map[string]bool
+	cur_row   int
+	cur_col   int
+	iterate   bool
 }
 
 fn new_calc_engine(mut wb Workbook) &CalcEngine {
 	mut e := &CalcEngine{
-		wb: wb
-		ev: formula.new_evaluator(&NullContext{})
+		wb:      wb
+		ev:      formula.new_evaluator(&NullContext{})
+		iterate: wb.calc.iterate
 	}
 	e.ev.ctx = e
 	e.ev.epoch = if wb.date1904 { xdate.Epoch.mac1904 } else { xdate.Epoch.windows1900 }
+	e.ev.sheet_names = wb.sheet_names()
+	wb_ref := wb
+	e.ev.formula_lookup = fn [wb_ref] (sheet string, row int, col int) string {
+		ws := wb_ref.sheet(sheet) or { return '' }
+		c := ws.cell(row, col) or { return '' }
+		return c.formula
+	}
+	for name, spec in wb.custom_funcs {
+		e.ev.funcs[name] = spec
+	}
 	return e
 }
 
-fn to_formula_value(v CellValue) formula.Value {
+fn to_formula_value(v CellValue, epoch xdate.Epoch) formula.Value {
 	return match v {
 		Empty { formula.Blank{} }
 		string { v }
@@ -38,8 +54,8 @@ fn to_formula_value(v CellValue) formula.Value {
 		f64 { v }
 		bool { v }
 		CellError { formula.FErr{err_kind(v)} }
-		xdate.DateTime { xdate.to_serial(v, .windows1900) }
-		time.Time { xdate.to_serial(xdate.from_time(v), .windows1900) }
+		xdate.DateTime { xdate.to_serial(v, epoch) }
+		time.Time { xdate.to_serial(xdate.from_time(v), epoch) }
 		RichText { v.plain() }
 	}
 }
@@ -78,7 +94,7 @@ fn cell_error_of(k formula.ErrKind) CellError {
 // from_formula_value converts an evaluation result into a storable value.
 fn from_formula_value(v formula.Value) CellValue {
 	return match v {
-		formula.Blank {
+		formula.Blank, formula.Omitted {
 			CellValue(f64(0))
 		}
 		f64 {
@@ -102,6 +118,9 @@ fn from_formula_value(v formula.Value) CellValue {
 		}
 		formula.RangeRef {
 			CellValue(CellError.value)
+		}
+		formula.LambdaVal {
+			CellValue(CellError.calc)
 		}
 	}
 }
@@ -133,15 +152,26 @@ fn (mut n NullContext) resolve_name(_ string, _ string) ?string {
 
 pub fn (mut e CalcEngine) cell(sheet string, row int, col int) formula.Value {
 	ws := e.wb.sheet(sheet) or { return formula.FErr{.ref} }
-	c := ws.cell(row, col) or { return formula.Blank{} }
-	if c.formula == '' {
-		return to_formula_value(c.value)
-	}
 	key := e.key(ws.name, row, col)
+	c := ws.cell(row, col) or {
+		if spilled := e.cache[key] {
+			return spilled
+		}
+		return formula.Blank{}
+	}
+	if c.formula == '' {
+		if spilled := e.cache[key] {
+			return spilled
+		}
+		return to_formula_value(c.value, e.ev.epoch)
+	}
 	if cached_v := e.cache[key] {
 		return cached_v
 	}
 	if e.visiting[key] {
+		if e.iterate {
+			return e.prev_vals[key] or { formula.Value(f64(0)) }
+		}
 		return formula.FErr{.circular}
 	}
 	e.visiting[key] = true
@@ -154,12 +184,12 @@ pub fn (mut e CalcEngine) cell(sheet string, row int, col int) formula.Value {
 	e.cur_row = row
 	e.cur_col = col
 	mut res := formula.Value(formula.Blank{})
-	if c.fkind == .array && c.fref != '' {
-		res = e.ev.calc_array(c.formula, ws.name, row, col)
-	} else if c.fkind == .data_table {
-		res = to_formula_value(c.value)
+	if c.fkind == .data_table {
+		res = to_formula_value(c.value, e.ev.epoch)
 	} else {
-		res = e.ev.calc(c.formula, ws.name, row, col)
+		// Evaluate preserving array results so both CSE and Excel 365 dynamic
+		// arrays can spill cleanly.
+		res = e.ev.calc_array(c.formula, ws.name, row, col)
 	}
 	e.ev.sheet = saved_sheet
 	e.ev.row = saved_row
@@ -167,18 +197,56 @@ pub fn (mut e CalcEngine) cell(sheet string, row int, col int) formula.Value {
 	e.cur_row = saved_cur_row
 	e.cur_col = saved_cur_col
 	e.visiting.delete(key)
-	// formulas that evaluate to blank show 0, arrays are reduced to their first element
+	// formulas that evaluate to blank show 0, arrays reduce to their top-left element
+	// in the anchor cell while spilling the rest
 	mut cached := res
 	if res is formula.Blank {
 		cached = f64(0)
 	} else if res is formula.Array {
-		cached = if res.data.len > 0 { res.data[0] } else { formula.Value(f64(0)) }
+		if c.fkind == .array && c.fref != '' {
+			cached = if res.data.len > 0 { res.data[0] } else { formula.Value(f64(0)) }
+			e.spill_array(ws.name, c.fref, res)
+		} else if res.rows > 1 || res.cols > 1 {
+			// Dynamic array formula: check for spill collisions with non-empty cells
+			if e.check_spill_clear(ws, row, col, res.rows, res.cols) {
+				cached = if res.data.len > 0 { res.data[0] } else { formula.Value(f64(0)) }
+				e.spills[key] = res
+				for i in 0 .. res.rows {
+					for j in 0 .. res.cols {
+						if i == 0 && j == 0 {
+							continue
+						}
+						e.cache[e.key(ws.name, row + i, col + j)] = res.get(i, j)
+					}
+				}
+			} else {
+				cached = formula.FErr{.spill}
+			}
+		} else {
+			cached = if res.data.len > 0 { res.data[0] } else { formula.Value(f64(0)) }
+		}
 	}
 	e.cache[key] = cached
-	if res is formula.Array && c.fkind == .array {
-		e.spill_array(ws.name, c.fref, res)
-	}
 	return cached
+}
+
+fn (e &CalcEngine) check_spill_clear(ws &Worksheet, row int, col int, rows int, cols int) bool {
+	if row + rows - 1 > coord.max_rows || col + cols - 1 > coord.max_cols {
+		return false
+	}
+	for i in 0 .. rows {
+		for j in 0 .. cols {
+			if i == 0 && j == 0 {
+				continue
+			}
+			if c := ws.cell(row + i, col + j) {
+				if c.formula != '' || !c.value.is_empty() {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // spill_array memoises the other cells of an array formula's range.
@@ -420,8 +488,56 @@ struct CalcResult {
 // calculate recomputes every formula in the workbook and stores the results
 // as the cells' cached values (so readers that do not calculate, such as
 // pandas or openpyxl with data_only=True, see numbers).
+// Dynamic array formulas automatically spill into adjacent empty cells (or
+// report #SPILL! when obstructed).  When wb.calc.iterate is true, circular
+// references are resolved iteratively up to wb.calc.iterate_count steps.
 pub fn (mut wb Workbook) calculate() ! {
-	mut e := new_calc_engine(mut wb)
+	max_iters := if wb.calc.iterate {
+		if wb.calc.iterate_count > 0 { wb.calc.iterate_count } else { 100 }
+	} else {
+		1
+	}
+	delta_tol := if wb.calc.iterate_delta > 0 { wb.calc.iterate_delta } else { 0.001 }
+	mut prev := map[string]formula.Value{}
+	mut last_engine := new_calc_engine(mut wb)
+	for iter in 0 .. max_iters {
+		mut e := new_calc_engine(mut wb)
+		e.prev_vals = prev.clone()
+		for _, ws in wb.sheets {
+			if ws.opaque {
+				continue
+			}
+			for rn in ws.sorted_rows() {
+				r := ws.rows[rn] or { continue }
+				for c in r.cells {
+					if c.formula == '' || c.fkind == .data_table {
+						continue
+					}
+					e.cell(ws.name, rn, c.col)
+				}
+			}
+		}
+		last_engine = e
+		if !wb.calc.iterate {
+			break
+		}
+		// Check convergence
+		mut max_diff := 0.0
+		for k, v in e.cache {
+			if v is f64 {
+				old_v := prev[k] or { formula.Value(f64(0)) }
+				old_f := if old_v is f64 { old_v } else { 0.0 }
+				d := math.abs(v - old_f)
+				if d > max_diff {
+					max_diff = d
+				}
+			}
+		}
+		prev = e.cache.clone()
+		if iter > 0 && max_diff <= delta_tol {
+			break
+		}
+	}
 	mut results := []CalcResult{}
 	for si, ws in wb.sheets {
 		if ws.opaque {
@@ -433,7 +549,8 @@ pub fn (mut wb Workbook) calculate() ! {
 				if c.formula == '' || c.fkind == .data_table {
 					continue
 				}
-				v := e.cell(ws.name, rn, c.col)
+				key := last_engine.key(ws.name, rn, c.col)
+				v := last_engine.cache[key] or { formula.Value(formula.Blank{}) }
 				results << CalcResult{si, rn, c.col, from_formula_value(v)}
 				if c.fkind == .array && c.fref != '' {
 					rng := coord.parse_range(c.fref) or { continue }
@@ -442,10 +559,19 @@ pub fn (mut wb Workbook) calculate() ! {
 							if i == 0 && j == 0 {
 								continue
 							}
-							cv := e.cache[e.key(ws.name, rng.min_row + i, rng.min_col + j)] or {
+							cv := last_engine.cache[last_engine.key(ws.name, rng.min_row + i,
+								rng.min_col + j)] or { continue }
+							results << CalcResult{si, rng.min_row + i, rng.min_col + j, from_formula_value(cv)}
+						}
+					}
+				} else if spilled := last_engine.spills[key] {
+					for i in 0 .. spilled.rows {
+						for j in 0 .. spilled.cols {
+							if i == 0 && j == 0 {
 								continue
 							}
-							results << CalcResult{si, rng.min_row + i, rng.min_col + j, from_formula_value(cv)}
+							results << CalcResult{si, rn + i, c.col + j, from_formula_value(spilled.get(i,
+								j))}
 						}
 					}
 				}
@@ -457,6 +583,175 @@ pub fn (mut wb Workbook) calculate() ! {
 		mut cell := ws.touch(res.row, res.col)
 		cell.value = res.value
 	}
+}
+
+// ---------------------------------------------------------------- formula auditing
+
+fn format_qualified_cell(sheet string, row int, col int) string {
+	return '${coord.quote_sheet_name(sheet)}!${coord.cell_name(col, row)}'
+}
+
+fn (wb &Workbook) expand_dep_cells(owner string, dep formula.CellDep) []string {
+	mut sheets := []string{}
+	if dep.end_sheet != '' {
+		i0 := wb.sheet_index(dep.sheet)
+		i1 := wb.sheet_index(dep.end_sheet)
+		if i0 >= 0 && i1 >= 0 {
+			lo := if i0 < i1 { i0 } else { i1 }
+			hi := if i0 < i1 { i1 } else { i0 }
+			for si in lo .. hi + 1 {
+				sheets << wb.sheets[si].name
+			}
+		}
+	} else {
+		s := if dep.sheet != '' { dep.sheet } else { owner }
+		if ws := wb.sheet(s) {
+			sheets << ws.name
+		}
+	}
+	mut out := []string{}
+	for sh in sheets {
+		ws := wb.sheet(sh) or { continue }
+		mut r := dep.range
+		mr := ws.max_row()
+		mc := ws.max_col()
+		if r.is_whole_columns() {
+			r.max_row = if mr < r.min_row { r.min_row } else { mr }
+		}
+		if r.is_whole_rows() {
+			r.max_col = if mc < r.min_col { r.min_col } else { mc }
+		}
+		if r.size() > 100_000 {
+			continue
+		}
+		for row in r.min_row .. r.max_row + 1 {
+			for col in r.min_col .. r.max_col + 1 {
+				out << format_qualified_cell(sh, row, col)
+			}
+		}
+	}
+	return out
+}
+
+// formula_precedents returns the direct cell references ("Sheet1!A1") that the
+// formula in sheet!ref depends on (expanding defined names one level).
+pub fn (wb &Workbook) formula_precedents(sheet string, ref string) ![]string {
+	row, col := parse_ref(ref)!
+	ws := wb.sheet(sheet)!
+	c := ws.cell(row, col) or { return []string{} }
+	if c.formula == '' {
+		return []string{}
+	}
+	deps, names := formula.dependencies(c.formula)!
+	mut seen := map[string]bool{}
+	mut out := []string{}
+	for d in deps {
+		for k in wb.expand_dep_cells(ws.name, d) {
+			if !seen[k] {
+				seen[k] = true
+				out << k
+			}
+		}
+	}
+	for nm in names {
+		val := wb.defined_name(nm, ws.name) or { wb.defined_name(nm, '') or { continue } }
+		ndeps, _ := formula.dependencies(val) or { continue }
+		for d in ndeps {
+			for k in wb.expand_dep_cells(ws.name, d) {
+				if !seen[k] {
+					seen[k] = true
+					out << k
+				}
+			}
+		}
+	}
+	return out
+}
+
+// formula_dependents returns every formula cell ("Sheet1!B2") in the workbook
+// that directly references sheet!ref.
+pub fn (wb &Workbook) formula_dependents(sheet string, ref string) ![]string {
+	row, col := parse_ref(ref)!
+	ws := wb.sheet(sheet)!
+	target := format_qualified_cell(ws.name, row, col).to_lower()
+	mut out := []string{}
+	for s in wb.sheets {
+		if s.opaque {
+			continue
+		}
+		for rn in s.sorted_rows() {
+			r := s.rows[rn] or { continue }
+			for c in r.cells {
+				if c.formula == '' {
+					continue
+				}
+				precs := wb.formula_precedents(s.name, coord.cell_name(c.col, rn)) or { continue }
+				for p in precs {
+					if p.to_lower() == target {
+						out << format_qualified_cell(s.name, rn, c.col)
+						break
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// detect_cycles scans all formulas in the workbook and returns every circular
+// dependency chain found (each chain is a list of "Sheet!Cell" coordinates).
+pub fn (wb &Workbook) detect_cycles() [][]string {
+	mut adj := map[string][]string{}
+	mut nodes := []string{}
+	for s in wb.sheets {
+		if s.opaque {
+			continue
+		}
+		for rn in s.sorted_rows() {
+			r := s.rows[rn] or { continue }
+			for c in r.cells {
+				if c.formula == '' {
+					continue
+				}
+				id := format_qualified_cell(s.name, rn, c.col)
+				nodes << id
+				adj[id] = wb.formula_precedents(s.name, coord.cell_name(c.col, rn)) or { []string{} }
+			}
+		}
+	}
+	// 0 = unvisited, 1 = on stack, 2 = finished
+	mut state := map[string]int{}
+	mut stack := []string{}
+	mut cycles := [][]string{}
+	for n in nodes {
+		if state[n] == 0 {
+			dfs_cycles(n, adj, mut state, mut stack, mut cycles)
+		}
+	}
+	return cycles
+}
+
+fn dfs_cycles(u string, adj map[string][]string, mut state map[string]int, mut stack []string, mut cycles [][]string) {
+	state[u] = 1
+	stack << u
+	for v in adj[u] or { []string{} } {
+		if v !in adj {
+			continue
+		}
+		st := state[v]
+		if st == 1 {
+			idx := stack.index(v)
+			if idx >= 0 {
+				mut cyc := stack[idx..].clone()
+				cyc << v
+				cycles << cyc
+			}
+		} else if st == 0 {
+			dfs_cycles(v, adj, mut state, mut stack, mut cycles)
+		}
+	}
+	stack.delete_last()
+	state[u] = 2
 }
 
 // table_column_names returns the column names of a table, taking them from the

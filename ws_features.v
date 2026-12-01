@@ -1,5 +1,6 @@
 module openvxl
 
+import os
 import openvxl.coord
 
 // ---------------------------------------------------------------- hyperlinks
@@ -335,6 +336,32 @@ pub fn (mut ws Worksheet) protect(password string, perms SheetProtection) {
 	ws.protection = p
 }
 
+// protect_sha512 locks the sheet using Office 2013+ SHA-512 salted password
+// hashing (100,000 spins) instead of the legacy 16-bit XOR hash.
+pub fn (mut ws Worksheet) protect_sha512(password string, perms SheetProtection) ! {
+	mut p := perms
+	p.enabled = true
+	p.password = ''
+	if password != '' {
+		h, s := hash_password_sha512(password, 100000)!
+		p.algorithm_name = 'SHA-512'
+		p.hash_value = h
+		p.salt_value = s
+		p.spin_count = 100000
+	}
+	ws.protection = p
+}
+
+// verify_password checks whether `password` matches the sheet's protection password.
+pub fn (ws &Worksheet) verify_password(password string) bool {
+	p := ws.protection
+	if !p.enabled {
+		return true
+	}
+	return verify_protection_password(password, p.password, p.algorithm_name, p.hash_value,
+		p.salt_value, p.spin_count)
+}
+
 // unprotect removes sheet protection.
 pub fn (mut ws Worksheet) unprotect() {
 	ws.protection = SheetProtection{}
@@ -346,6 +373,29 @@ pub fn (mut wb Workbook) protect_structure(password string) {
 	if password != '' {
 		wb.protection.password = hash_password(password)
 	}
+}
+
+// protect_structure_sha512 locks workbook structure with modern SHA-512 hashing.
+pub fn (mut wb Workbook) protect_structure_sha512(password string) ! {
+	wb.protection.lock_structure = true
+	wb.protection.password = ''
+	if password != '' {
+		h, s := hash_password_sha512(password, 100000)!
+		wb.protection.algorithm_name = 'SHA-512'
+		wb.protection.hash_value = h
+		wb.protection.salt_value = s
+		wb.protection.spin_count = 100000
+	}
+}
+
+// verify_structure_password checks whether `password` matches the workbook's structure password.
+pub fn (wb &Workbook) verify_structure_password(password string) bool {
+	p := wb.protection
+	if !p.lock_structure && !p.lock_windows && !p.lock_revision {
+		return true
+	}
+	return verify_protection_password(password, p.password, p.algorithm_name, p.hash_value,
+		p.salt_value, p.spin_count)
 }
 
 // ---------------------------------------------------------------- page setup
@@ -442,4 +492,60 @@ pub fn (mut wb Workbook) set_custom_property(name string, v CellValue) {
 		name:  name
 		value: v
 	}
+}
+
+// ---------------------------------------------------------------- tables / background / errors / protected ranges
+
+// delete_table removes a table by name.
+pub fn (mut ws Worksheet) delete_table(name string) ! {
+	lo := name.to_lower()
+	for i, t in ws.tables {
+		if t.name.to_lower() == lo || t.display_name.to_lower() == lo {
+			ws.tables.delete(i)
+			return
+		}
+	}
+	return error('openvxl: table "${name}" does not exist on sheet "${ws.name}"')
+}
+
+// set_background sets a tiled background image on the worksheet (from raw bytes).
+pub fn (mut ws Worksheet) set_background(data []u8) ! {
+	if data.len == 0 {
+		ws.background_data = []
+		ws.background_ext = ''
+		return
+	}
+	info := image_info(data)!
+	ws.background_data = data.clone()
+	ws.background_ext = if info.ext == 'jpg' { 'jpeg' } else { info.ext }
+}
+
+// set_background_file loads an image file and sets it as the worksheet background.
+pub fn (mut ws Worksheet) set_background_file(path string) ! {
+	data := os.read_bytes(path) or { return error('openvxl: cannot read ${path}: ${err}') }
+	ws.set_background(data)!
+}
+
+// add_ignored_error suppresses Excel's green error-indicator triangles on a range.
+pub fn (mut ws Worksheet) add_ignored_error(ie IgnoredError) ! {
+	if ie.sqref == '' {
+		return error('openvxl: ignored error needs a cell or range (sqref)')
+	}
+	coord.parse_multi_range(ie.sqref)!
+	ws.ignored_errors << ie
+}
+
+// add_protected_range registers an editable range ("Allow Users to Edit Ranges")
+// on a protected sheet.  If password is provided and not already a 4-hex hash,
+// it is hashed automatically.
+pub fn (mut ws Worksheet) add_protected_range(pr ProtectedRange) ! {
+	if pr.name == '' || pr.sqref == '' {
+		return error('openvxl: protected range needs both name and sqref')
+	}
+	coord.parse_multi_range(pr.sqref)!
+	mut copy := pr
+	if copy.password != '' {
+		copy.password = hash_password(copy.password)
+	}
+	ws.protected_ranges << copy
 }

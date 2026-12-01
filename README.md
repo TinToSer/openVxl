@@ -27,14 +27,14 @@ wb.save('book.xlsx')!
 |------|--------------|
 | **Cells & sheets** | Typed values (`string`, ints, floats, `bool`, errors, dates, rich text), formulas, array formulas, sheets (create / copy / move / rename / delete / hide), merged cells, rows & columns (width, height, hide, outline), freeze panes, insert / remove rows & columns **with Excel's reference adjustment**, move ranges, duplicate rows |
 | **Styles** | Fonts, fills (solid, pattern, gradient), borders, alignment, protection, number formats, named styles incl. Excel's built-ins (Good / Bad / Heading 1 …), conditional-format dxfs. Styles are de-duplicated; `update_style` edits styles in place |
-| **Number formats** | A real format-code engine: sections, conditions, colours, `0 # ?`, thousands & scaling, `%`, scientific, fractions, dates, `[h]:mm:ss`, text, `General`. Excel's 15-digit rounding (`2.675` → `2.68`) |
-| **Formulas** | Tokenizer + translator (ported from openpyxl), parser, evaluator and **270+ functions** (math, statistics, text, logical, lookup incl. `XLOOKUP`, date/time, financial, engineering, `SORT`/`FILTER`/`UNIQUE`/`SEQUENCE`), cross-sheet references, defined names, table structured references (`Sales[Qty]`, `[@Price]`), circular-reference detection, `TEXT()` via the number-format engine |
-| **Objects** | Charts (column, bar, line, area, pie, doughnut, radar, scatter, bubble; stacked / percent variants; 3-D column/bar/pie; combo & secondary axes; data labels, trendlines, per-point colours), pictures (PNG / JPEG / GIF / BMP / WebP / TIFF), sparklines, comments (notes), hyperlinks, tables, auto-filters |
-| **Rules & protection** | Data validation, conditional formatting (cell-is, expression, top-N, duplicates, colour scales, data bars, icon sets), sheet & workbook protection, **password encryption** (agile AES-256; also reads standard encryption) |
+| **Number formats** | A real format-code engine: sections, conditions, colours, `0 # ?`, thousands & scaling, `%`, scientific, fractions, dates, `[h]:mm:ss`, text, `General`, **multi-locale formatting** (`en-US`, `de-DE`, `fr-FR`, `es-ES`, `it-IT`, `pt-BR`, `ja-JP`, `zh-CN`), and Excel's 15-digit rounding (`2.675` → `2.68`) |
+| **Formulas** | Tokenizer + translator, parser, evaluator and **400+ functions** (math, statistics & distributions `T.DIST`/`CHISQ`/`F`/`GAMMA`/`BETA`/`LINEST`/`AGGREGATE`, text & regex `REGEXMATCH`/`TEXTSPLIT`, logical, lookup incl. `XLOOKUP`, date/time, financial, engineering & complex numbers + `CONVERT`, matrix `MMULT`/`MDETERM`/`MINVERSE`, database `DSUM`/`DGET`…, Excel 365 **`LET`/`LAMBDA`/`MAP`/`REDUCE`/`SCAN`/`BYROW`/`BYCOL`/`MAKEARRAY`/`VSTACK`/`HSTACK`/`SORTBY`/`TAKE`/`DROP`**), **dynamic array spilling + `#SPILL!`**, **3-D sheet references** (`Q1:Q3!A1`), cross-sheet references, defined names, table structured references (`Sales[Qty]`, `[@Price]`), **custom UDFs**, **iterative calculation**, **formula auditing** (`formula_precedents`/`formula_dependents`/`detect_cycles`) |
+| **Objects** | Charts (column, bar, line, area, pie, pie-of-pie, bar-of-pie, doughnut, radar, scatter, bubble, stock HLC/OHLC, surface; stacked / percent variants; 3-D column/bar/line/area/pie/surface; combo & configurable secondary axes `x2_axis`/`y2_axis`; data tables, data labels, trendlines, per-point colours), **Chart Sheets**, **Pivot Tables** (with caches & records), **Shapes & Text Boxes**, pictures (PNG / JPEG / GIF / BMP / WebP / TIFF) + **reading existing pictures & charts**, sheet backgrounds, sparklines, comments (notes), hyperlinks, tables, auto-filters |
+| **Rules & protection** | Data validation (**plus live `validate()` rule checking**), conditional formatting (cell-is, expression, top-N, duplicates, colour scales, data bars, icon sets), sheet & workbook protection (legacy & **Office 2013+ SHA-512** + `verify_password`), protected ranges, ignored errors, **password encryption** (agile AES-256 with HMAC integrity check; also reads standard encryption) |
 | **Page setup** | Orientation, paper, scale, fit-to-pages, margins, print area & titles, headers / footers, page breaks |
-| **Scale** | `StreamWriter` (constant-memory writer: rows are compressed as they are produced) and `open_read_only` (forward-only row iterator) |
-| **Fidelity** | Charts, drawings, pivot tables, slicers, VBA, custom XML, external links and other parts openVxl does not model are **preserved verbatim** on load → save, and new pictures / charts are merged into an existing drawing |
-| **Extras** | CSV import / export, search & replace, document and custom properties, 1900 / 1904 date systems |
+| **Scale** | `StreamWriter` (constant-memory writer: rows are compressed as they are produced) and `open_read_only` / `open_read_only_with` (forward-only row iterator with formatted display values) |
+| **Fidelity** | Charts, drawings, pivot tables, slicers, VBA, custom XML, external links and other parts openVxl does not model are **preserved verbatim** on load → save; existing pictures and charts are exposed via `get_pictures()` / `get_charts()`, and new objects merge into existing drawings |
+| **Beyond excelize & openpyxl** | **Auto-fit columns & rows** (font/bold/CJK aware), **active AutoFilter execution** (`apply_auto_filter` hides non-matching rows), **multi-key range sorting** (`sort_range`), `copy_range`, `set_border_outline`, `group_rows`/`group_cols`, **JSON / Markdown / styled HTML export**, JSON & CSV import, **workbook `diff()`**, workbook-wide search & replace, document/custom properties, 1900 / 1904 date systems |
 
 ## Install
 
@@ -166,18 +166,12 @@ full in-memory load 2.0 s. For comparison, excelize streams the same file in 3.4
 ## Limits and honest gaps
 
 * `.xlsx` / `.xlsm` / `.xltx` only — no legacy `.xls` or `.ods`.
-* **Pivot tables, slicers, timelines, shapes / text boxes, SmartArt, form controls, VBA** are
-  preserved on round trip but cannot be created or edited through the API. Existing charts and pictures
-  are preserved too but not exposed as objects.
-* Charts: the families listed above. No stock / surface / pie-of-pie, and 3-D support is basic.
-* Formula engine: ~270 functions. Missing: `LET` / `LAMBDA`, matrix functions (`MMULT`…), database
-  functions (`DSUM`…), cube / web functions, most statistical test distributions (`T.DIST`, `CHISQ`…).
-  Dynamic-array spilling is limited to returning the first element (arrays work inside functions and
-  array formulas).
-* Number formats render en-US; East-Asian calendars and locale-specific month names are not implemented.
-* Encryption: writes agile (AES-256 / SHA-512) only; reads agile and standard (AES) but not RC4.
-* Top-level `mc:AlternateContent` blocks in worksheets and `calcChain` are dropped on save
-  (Excel rebuilds the latter).
+* **Slicers, timelines, SmartArt, form controls, VBA** are preserved verbatim on round trip but cannot be created or edited through the API.
+* Existing charts and pictures are readable via `get_charts()` / `get_pictures()` and preserved verbatim on save, though in-place mutation of preserved drawing XML is not modelled.
+* Formula engine: **400+ functions** including `LET`/`LAMBDA`, dynamic array spilling, matrices, database functions, statistical distributions, complex numbers, and `CONVERT`. Still omitted: cube / web (`WEBSERVICE`, `CUBEVALUE`) and specialized bond/yield functions.
+* Number formats support 8 built-in locales (`en-US`, `de-DE`, `fr-FR`, `es-ES`, `it-IT`, `pt-BR`, `ja-JP`, `zh-CN`) and custom `Locale` structs; East-Asian calendar eras (Japanese/Buddhist/Hijri) are not implemented.
+* Encryption: writes agile (AES-256 / SHA-512 with HMAC) only; reads agile (verifying HMAC) and standard (AES), not legacy RC4.
+* Top-level `mc:AlternateContent` blocks in worksheets and `calcChain` are dropped on save (Excel rebuilds the latter).
 
 ## Development
 

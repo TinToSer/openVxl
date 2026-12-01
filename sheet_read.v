@@ -90,6 +90,7 @@ fn (mut c ReadCtx) read_worksheet(mut ws Worksheet, part string) ! {
 				ws.preserved_drawing = r.id
 				ws.preserved_rels << r
 				c.preserve(r.part)
+				c.parse_drawing_objects(mut ws, r.part)
 			}
 			else {
 				ws.preserved_rels << r
@@ -403,10 +404,36 @@ fn (mut c ReadCtx) parse_sheet_xml(mut ws Worksheet, doc string, by_id map[strin
 							links.table_rids << tp.attr('id')
 						}
 					}
-					'sheetCalcPr', 'protectedRanges', 'scenarios', 'sortState', 'dataConsolidate',
-					'customSheetViews', 'phoneticPr', 'customProperties', 'cellWatches',
-					'ignoredErrors', 'smartTags', 'legacyDrawingHF', 'drawingHF', 'picture',
-					'oleObjects', 'controls', 'webPublishItems' {
+					'protectedRanges' {
+						n := p.read_node(t)!
+						for pr in n.all('protectedRange') {
+							ws.protected_ranges << ProtectedRange{
+								name:     pr.attr('name')
+								sqref:    pr.attr('sqref')
+								password: pr.attr('password')
+							}
+						}
+					}
+					'ignoredErrors' {
+						n := p.read_node(t)!
+						for ie in n.all('ignoredError') {
+							ws.ignored_errors << IgnoredError{
+								sqref:                 ie.attr('sqref')
+								eval_error:            attr_bool(ie.attr('evalError'))
+								two_digit_text_year:   attr_bool(ie.attr('twoDigitTextYear'))
+								number_stored_as_text: attr_bool(ie.attr('numberStoredAsText'))
+								formula:               attr_bool(ie.attr('formula'))
+								formula_range:         attr_bool(ie.attr('formulaRange'))
+								unlocked_formula:      attr_bool(ie.attr('unlockedFormula'))
+								empty_cell_ref:        attr_bool(ie.attr('emptyCellReference'))
+								list_data_validation:  attr_bool(ie.attr('listDataValidation'))
+								calculated_column:     attr_bool(ie.attr('calculatedColumn'))
+							}
+						}
+					}
+					'sheetCalcPr', 'scenarios', 'sortState', 'dataConsolidate', 'customSheetViews',
+					'phoneticPr', 'customProperties', 'cellWatches', 'smartTags', 'legacyDrawingHF',
+					'drawingHF', 'picture', 'oleObjects', 'controls', 'webPublishItems' {
 						n := p.read_node(t)!
 						ws.raw[t.name] = c.serialize_raw(n)
 					}

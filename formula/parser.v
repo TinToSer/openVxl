@@ -30,6 +30,21 @@ pub:
 	r         coord.Range
 }
 
+// Ref3DExpr is a 3-D reference spanning sheets, e.g. Sheet1:Sheet3!A1:B5.
+pub struct Ref3DExpr {
+pub:
+	first_sheet string
+	last_sheet  string
+	r           coord.Range
+}
+
+// Invoke calls a computed value (such as LAMBDA(x, x*2)(5)).
+pub struct Invoke {
+pub:
+	callee Expr
+	args   []Expr
+}
+
 // NameExpr is a defined name or a structured table reference.
 pub struct NameExpr {
 pub:
@@ -74,10 +89,12 @@ pub type Expr = ArrayLit
 	| BoolLit
 	| Call
 	| ErrLit
+	| Invoke
 	| Missing
 	| NameExpr
 	| NumLit
 	| Postfix
+	| Ref3DExpr
 	| RefExpr
 	| StrLit
 	| Unary
@@ -211,6 +228,58 @@ fn (mut p Parser) parse_unary() !Expr {
 			p.pos++
 			e = Postfix{
 				e: e
+			}
+		} else if n.typ == .paren && n.sub == .open {
+			// direct invocation of a callable expression, e.g. LAMBDA(x, x*2)(5)
+			p.pos++
+			mut args := []Expr{}
+			p.skip_ws()
+			if nx := p.peek() {
+				if nx.typ == .paren && nx.sub == .close {
+					p.pos++
+					e = Invoke{
+						callee: e
+						args:   args
+					}
+					continue
+				}
+			}
+			for {
+				p.skip_ws()
+				a := p.peek() or { return error('formula: missing ")" in invocation') }
+				if (a.typ == .sep && a.sub == .arg) || (a.typ == .op_in && a.value == ',') {
+					args << Expr(Missing{})
+					p.pos++
+					continue
+				}
+				if a.typ == .paren && a.sub == .close {
+					args << Expr(Missing{})
+					p.pos++
+					break
+				}
+				args << p.parse_expr(1)!
+				p.skip_ws()
+				d := p.peek() or { return error('formula: missing ")" in invocation') }
+				p.pos++
+				if d.typ == .paren && d.sub == .close {
+					break
+				}
+				if (d.typ == .sep && d.sub == .arg) || (d.typ == .op_in && d.value == ',') {
+					p.skip_ws()
+					if f := p.peek() {
+						if f.typ == .paren && f.sub == .close {
+							args << Expr(Missing{})
+							p.pos++
+							break
+						}
+					}
+					continue
+				}
+				return error('formula: unexpected "${d.value}" in invocation')
+			}
+			e = Invoke{
+				callee: e
+				args:   args
 			}
 		} else {
 			break
@@ -381,6 +450,16 @@ fn operand_expr(t Token) Expr {
 		return BoolLit{u == 'TRUE'}
 	}
 	if r := parse_reference(v) {
+		if r.has_sheet && r.sheet.contains(':') {
+			parts := r.sheet.split(':')
+			if parts.len == 2 && parts[0].len > 0 && parts[1].len > 0 {
+				return Ref3DExpr{
+					first_sheet: parts[0]
+					last_sheet:  parts[1]
+					r:           r.r
+				}
+			}
+		}
 		return r
 	}
 	// sheet scoped names: Sheet1!Name

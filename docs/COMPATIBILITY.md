@@ -29,18 +29,20 @@ fallible calls return `!` and are used with `!` or `or { … }`.
 | `AutoFilter` | `ws.set_auto_filter('A1:D100')` (per-column filters through `ws.auto_filter.columns`) |
 | `AddDataValidation` | `ws.add_data_validation(DataValidation{…})`, `list_validation(…)` |
 | `SetConditionalFormat` | `ws.add_conditional_format(sqref, [cf_cell_is(…), cf_color_scale(…), …])` |
-| `AddChart` / `AddChartSheet` | `ws.add_chart(Chart{…})` (chart sheets are preserved, not created) |
-| `AddPicture` / `AddPictureFromBytes` | `ws.add_picture_file(cell, path)` / `ws.add_picture(Picture{…})` |
+| `AddChart` / `AddChartSheet` | `ws.add_chart(Chart{…})` / `wb.create_chart_sheet(name, Chart{…})` |
+| `AddPicture` / `AddPictureFromBytes` / `GetPictures` | `ws.add_picture_file(cell, path)` / `ws.add_picture(Picture{…})` / `ws.get_pictures()` |
+| `AddShape` | `ws.add_shape(Shape{…})` |
+| `SetSheetBackground` / `AddIgnoredErrors` | `ws.set_background(data)` / `ws.add_ignored_error(IgnoredError{…})` |
 | `AddComment` | `ws.add_comment(ref, author, text)` / `add_rich_comment` |
 | `AddSparkline`-style `SetSparkline` | `ws.add_sparkline(SparklineGroup{…})` |
 | `SetDefinedName` / `GetDefinedName` / `DeleteDefinedName` | `set_defined_name` / `defined_name` / `delete_defined_name` |
-| `ProtectSheet` / `ProtectWorkbook` | `ws.protect(password, SheetProtection{…})` / `wb.protect_structure(password)` |
+| `ProtectSheet` / `ProtectWorkbook` | `ws.protect` / `ws.protect_sha512` / `wb.protect_structure` / `wb.protect_structure_sha512` |
 | `SetPageLayout` / `SetHeaderFooter` / `SetPrintArea`-via-names | `ws.set_page_setup` / `ws.set_header_footer` / `ws.set_print_area`, `set_print_titles`, `fit_to_pages` |
 | `SetDocProps` / `SetCustomProps` | `wb.set_doc_props` / `wb.set_custom_property` |
 | `NewStreamWriter` + `SetRow` + `Flush` | `wb.new_stream_writer` + `sw.set_row` / `sw.write` + automatic flush on save |
 | `SetSheetProps` / `SetSheetView` | `ws.props` / `ws.view` (public structs) |
-| `AddPivotTable` | not available (existing pivots are preserved) |
-| `Encrypt` / `Decrypt` | `to_bytes_encrypted` / `OpenOptions{password}` |
+| `AddPivotTable` | `ws.add_pivot_table(PivotTable{…})` |
+| `Encrypt` / `Decrypt` | `to_bytes_encrypted` / `OpenOptions{password}` (with HMAC verification) |
 
 ## openpyxl → openVxl
 

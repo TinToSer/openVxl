@@ -515,6 +515,29 @@ pub mut:
 	value CellValue
 }
 
+// IgnoredError suppresses Excel's green error-indicator triangles on a range.
+pub struct IgnoredError {
+pub mut:
+	sqref                  string
+	eval_error             bool
+	two_digit_text_year    bool
+	number_stored_as_text  bool
+	formula                bool
+	formula_range          bool
+	unlocked_formula       bool
+	empty_cell_ref         bool
+	list_data_validation   bool
+	calculated_column      bool
+}
+
+// ProtectedRange defines an "Allow Users to Edit Ranges" region on a protected sheet.
+pub struct ProtectedRange {
+pub mut:
+	name     string
+	sqref    string
+	password string // optional plaintext (hashed on save) or 4-hex legacy hash
+}
+
 // helper used across files
 fn range_key(r coord.Range) string {
 	return r.str()

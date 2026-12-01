@@ -134,6 +134,8 @@ mut:
 	enc_verifier_input []u8
 	enc_verifier_value []u8
 	enc_key_value      []u8
+	enc_hmac_key       []u8
+	enc_hmac_value     []u8
 }
 
 fn parse_agile(info []u8) !(AgileKeyData, AgileKeyData) {
@@ -146,6 +148,10 @@ fn parse_agile(info []u8) !(AgileKeyData, AgileKeyData) {
 		hash_size:  kd_node.attr('hashSize').int()
 		hash_alg:   kd_node.attr('hashAlgorithm')
 		salt:       base64.decode(kd_node.attr('saltValue'))
+	}
+	if di := root.child('dataIntegrity') {
+		kd.enc_hmac_key = base64.decode(di.attr('encryptedHmacKey'))
+		kd.enc_hmac_value = base64.decode(di.attr('encryptedHmacValue'))
 	}
 	if kd_node.attr('cipherAlgorithm') != 'AES'
 		|| kd_node.attr('cipherChaining') != 'ChainingModeCBC' {
@@ -196,6 +202,16 @@ fn block_key(pk AgileKeyData, h []u8, block []u8) ![]u8 {
 	return fit(hh, pk.key_bits / 8, 0x36)
 }
 
+fn hmac_by(name string, key []u8, data []u8) ![]u8 {
+	return match name.to_upper().replace('-', '') {
+		'SHA1' { hmac.new(key, data, sha1.sum, sha1.block_size) }
+		'SHA256' { hmac.new(key, data, sha256.sum256, sha256.block_size) }
+		'SHA384' { hmac.new(key, data, sha512.sum384, sha512.block_size) }
+		'SHA512' { hmac.new(key, data, sha512.sum512, sha512.block_size) }
+		else { error('openvxl: unsupported HMAC algorithm ${name}') }
+	}
+}
+
 fn agile_decrypt(info []u8, package []u8, password string) ![]u8 {
 	kd, pk := parse_agile(info)!
 	h := password_hash(pk, password)!
@@ -210,6 +226,23 @@ fn agile_decrypt(info []u8, package []u8, password string) ![]u8 {
 		aes_cbc(block_key(pk, h, block_key_encrypted_key)!, iv, pk.enc_key_value, false)![..pk.key_bits / 8].clone()
 	if package.len < 8 {
 		return error('openvxl: encrypted package is truncated')
+	}
+	// Verify dataIntegrity HMAC when present (MS-OFFCRYPTO 2.3.4.14)
+	if kd.enc_hmac_key.len > 0 && kd.enc_hmac_value.len > 0 && kd.hash_size > 0 {
+		mut kbuf := kd.salt.clone()
+		kbuf << block_key_hmac_key
+		iv_key := fit(hash_by(kd.hash_alg, kbuf)!, 16, 0x36)
+		mut vbuf := kd.salt.clone()
+		vbuf << block_key_hmac_value
+		iv_val := fit(hash_by(kd.hash_alg, vbuf)!, 16, 0x36)
+		dec_hmac_key := aes_cbc(secret, iv_key, kd.enc_hmac_key, false)!
+		dec_hmac_val := aes_cbc(secret, iv_val, kd.enc_hmac_value, false)!
+		if dec_hmac_key.len >= kd.hash_size && dec_hmac_val.len >= kd.hash_size {
+			computed := hmac_by(kd.hash_alg, dec_hmac_key[..kd.hash_size], package)!
+			if computed.len < kd.hash_size || computed[..kd.hash_size] != dec_hmac_val[..kd.hash_size] {
+				return error('openvxl: encrypted package integrity check (HMAC) failed')
+			}
+		}
 	}
 	size := package_size(package)
 	data := package[8..]
@@ -238,6 +271,9 @@ fn standard_decrypt(info []u8, package []u8, password string) ![]u8 {
 		return error('openvxl: encryption info is truncated')
 	}
 	hdr_size := int(info[8]) + int(info[9]) * 256 + int(info[10]) * 65536
+	if hdr_size < 20 || 12 + hdr_size + 72 > info.len {
+		return error('openvxl: standard encryption header is truncated')
+	}
 	hdr := info[12..12 + hdr_size]
 	key_size := int(hdr[16]) + int(hdr[17]) * 256
 	alg_id := int(hdr[8]) + int(hdr[9]) * 256
@@ -408,4 +444,43 @@ pub fn (mut wb Workbook) save_encrypted(path string, password string) ! {
 	data := wb.to_bytes_encrypted(password)!
 	os.write_file_array(path, data) or { return error('openvxl: cannot write ${path}: ${err}') }
 	wb.path = path
+}
+
+// ---------------------------------------------------------------- SHA-512 sheet/workbook protection
+
+// hash_password_sha512 computes an ISO/IEC 29500 (Office 2013+) SHA-512
+// worksheet/workbook protection hash with a random 16-byte salt and spin_count
+// iterations.  Returns (hash_b64, salt_b64).
+pub fn hash_password_sha512(password string, spin_count int) !(string, string) {
+	spins := if spin_count > 0 { spin_count } else { 100000 }
+	salt := random_bytes(16)!
+	h := compute_sheet_hash('SHA-512', password, salt, spins)!
+	return b64(h), b64(salt)
+}
+
+fn compute_sheet_hash(alg string, password string, salt []u8, spin_count int) ![]u8 {
+	mut buf := salt.clone()
+	buf << utf16le(password)
+	mut h := hash_by(alg, buf)!
+	for i in 0 .. spin_count {
+		mut iter := h.clone()
+		iter << le32_bytes(i)
+		h = hash_by(alg, iter)!
+	}
+	return h
+}
+
+// verify_protection_password checks a plaintext password against either modern
+// SHA-* hash fields or the legacy 16-bit XOR hash.
+pub fn verify_protection_password(password string, legacy_hash string, alg string, hash_b64 string, salt_b64 string, spin_count int) bool {
+	if hash_b64 != '' && salt_b64 != '' && alg != '' {
+		salt := base64.decode(salt_b64)
+		expected := base64.decode(hash_b64)
+		computed := compute_sheet_hash(alg, password, salt, spin_count) or { return false }
+		return computed == expected
+	}
+	if legacy_hash != '' {
+		return hash_password(password).to_upper() == legacy_hash.to_upper()
+	}
+	return password == ''
 }

@@ -191,7 +191,7 @@ fn (mut p Packager) media_part(data []u8, ext string) !string {
 // write_drawing writes (or extends) the sheet's drawing and returns the
 // relationship id the worksheet must reference.
 fn (mut p Packager) write_drawing(mut ws Worksheet, mut rels []RawRel) !string {
-	has_new := ws.pictures.len > 0 || ws.charts.len > 0
+	has_new := ws.pictures.len > 0 || ws.charts.len > 0 || ws.shapes.len > 0
 	if !has_new {
 		return ws.preserved_drawing
 	}
@@ -266,6 +266,10 @@ fn (mut p Packager) write_drawing(mut ws Worksheet, mut rels []RawRel) !string {
 		}
 		shape_id++
 		sb << chart_anchor_xml(ws, c, rid, shape_id)!
+	}
+	for sh in ws.shapes {
+		shape_id++
+		sb << shape_anchor_xml(ws, sh, shape_id)!
 	}
 	new_anchors := sb.join('')
 	mut doc := ''

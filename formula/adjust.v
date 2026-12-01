@@ -176,3 +176,102 @@ pub fn adjust_range(r coord.Range, axis Axis, index int, delta int) ?coord.Range
 	lo, hi := adjust_span(r.min_col, r.max_col, index, delta)?
 	return coord.Range{lo, r.min_row, hi, r.max_row}
 }
+
+fn split_sheet_prefix(tok string) (string, string, bool) {
+	mut in_q := false
+	mut bang := -1
+	for i, c in tok {
+		if c == `'` {
+			in_q = !in_q
+		} else if c == `!` && !in_q {
+			bang = i
+		}
+	}
+	if bang < 0 {
+		return '', tok, false
+	}
+	return tok[..bang], tok[bang + 1..], true
+}
+
+// rename_sheet rewrites references to `old_name` (case-insensitive, quoted or
+// unquoted, including 3-D sheet ranges like Sheet1:Sheet3!A1) to `new_name`.
+pub fn rename_sheet(src string, old_name string, new_name string) string {
+	if src.len == 0 || old_name.len == 0 {
+		return src
+	}
+	with_eq := src[0] == `=`
+	tokens := tokenize(if with_eq { src } else { '=' + src }) or { return src }
+	old_lo := old_name.to_lower()
+	new_q := coord.quote_sheet_name(new_name)
+	mut out := []u8{cap: src.len + 16}
+	if with_eq {
+		out << `=`
+	}
+	for t in tokens {
+		if t.typ == .operand && t.sub == .range {
+			prefix, rest, has_bang := split_sheet_prefix(t.value)
+			if has_bang {
+				unq := coord.unquote_sheet_name(prefix)
+				if unq.contains(':') {
+					parts := unq.split(':')
+					if parts.len == 2 {
+						mut a := parts[0]
+						mut b := parts[1]
+						mut changed := false
+						if a.to_lower() == old_lo {
+							a = new_name
+							changed = true
+						}
+						if b.to_lower() == old_lo {
+							b = new_name
+							changed = true
+						}
+						if changed {
+							combined := '${a}:${b}'
+							q := if coord.quote_sheet_name(a) != a || coord.quote_sheet_name(b) != b {
+								"'${combined.replace("'", "''")}'"
+							} else {
+								combined
+							}
+							out << '${q}!${rest}'.bytes()
+							continue
+						}
+					}
+				} else if unq.to_lower() == old_lo {
+					out << '${new_q}!${rest}'.bytes()
+					continue
+				}
+			}
+		}
+		out << t.value.bytes()
+	}
+	return out.bytestr()
+}
+
+// invalidate_sheet replaces references to a deleted sheet with #REF!.
+pub fn invalidate_sheet(src string, deleted_name string) string {
+	if src.len == 0 || deleted_name.len == 0 {
+		return src
+	}
+	with_eq := src[0] == `=`
+	tokens := tokenize(if with_eq { src } else { '=' + src }) or { return src }
+	del_lo := deleted_name.to_lower()
+	mut out := []u8{cap: src.len + 8}
+	if with_eq {
+		out << `=`
+	}
+	for t in tokens {
+		if t.typ == .operand && t.sub == .range {
+			prefix, _, has_bang := split_sheet_prefix(t.value)
+			if has_bang {
+				unq := coord.unquote_sheet_name(prefix)
+				if unq.to_lower() == del_lo {
+					out << '#REF!'.bytes()
+					continue
+				}
+			}
+		}
+		out << t.value.bytes()
+	}
+	return out.bytestr()
+}
