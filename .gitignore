@@ -1,0 +1,19 @@
+# V build artifacts
+*.exe
+*.exe~
+*.pdb
+*.ilk
+*.o
+*.out
+*.c
+*.so
+*.dll
+*.dylib
+/out/
+/tmp/
+
+# generated spreadsheets from examples/tests
+*.xlsx
+!testdata/*.xlsx
+*.obj
+*.tmp.*

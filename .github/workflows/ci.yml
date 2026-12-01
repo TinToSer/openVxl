@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vlang/setup-v@v1.4
+        with:
+          check-latest: true
+      - name: Test (all modules; tests live next to the code)
+        run: v test .
+      - name: Build the examples
+        shell: bash
+        run: |
+          for f in examples/quickstart.v examples/report.v examples/streaming.v examples/formulas.v; do
+            v -path "@vlib|@vmodules|$(dirname "$PWD")" -o /tmp/example_bin "$f"
+          done
